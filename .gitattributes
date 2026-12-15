@@ -1,0 +1,4 @@
+# Store all text files with LF line endings so Windows and Linux CI
+# check out identical bytes. Tests build their own temp files, so this
+# only affects source code and docs.
+* text=auto eol=lf

@@ -1,0 +1,32 @@
+# --- Secrets and tool output: Not for public repo ---
+# Naming convention for this project:
+#   key file       -> *.key
+#   baseline       -> *.baseline.json
+#   rollback state -> *.fimstate
+#   audit log      -> *.audit.jsonl
+#   report         -> *.report.md
+*.key
+*.baseline.json
+*.fimstate
+*.audit.jsonl
+*.report.md
+.env
+.env.*
+
+# --- Python ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+.coverage
+htmlcov/
+
+# --- Editors and OS junk ---
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
