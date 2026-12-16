@@ -110,3 +110,30 @@ def render_error_json(status: str, message: str, exit_code: int = 2) -> str:
     return json.dumps(
         {"status": status, "exit_code": exit_code, "message": message}, ensure_ascii=True
     )
+
+
+def render_update_preview(comparison: Comparison, root, body: dict) -> str:
+    """The screen a person reviews before accepting an update.
+
+    Not-checked paths never appear here: the update command refuses to run
+    when any exist, so only added, modified and deleted need showing.
+    """
+    c = comparison
+    lines = [
+        "Baseline update - review every difference before accepting",
+        f"  Folder:   {safe_text(root)}",
+        f"  Baseline: created {body['created']}, sequence {body['sequence']}; signature verified",
+        "",
+    ]
+    _section(lines, "ADDED ({n}) - not in the baseline",
+             [f"  + {safe_text(path)}" for path in c.added])
+    _section(lines, "MODIFIED ({n}) - differs from the baseline",
+             [f"  ~ {safe_text(ch.path)} - {safe_text(ch.detail)}" for ch in c.modified])
+    _section(lines, "DELETED ({n}) - in the baseline, now missing",
+             [f"  - {safe_text(path)}" for path in c.deleted])
+    lines.append(
+        f"If accepted, these become the new normal: {len(c.added)} added, "
+        f"{len(c.modified)} modified, {len(c.deleted)} deleted; "
+        f"{c.unchanged} unchanged."
+    )
+    return "\n".join(lines)

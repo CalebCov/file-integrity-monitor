@@ -1,8 +1,8 @@
 """Command-line interface.
 
 Exit codes (a contract that schedulers and scripts rely on):
-  0  clean
-  1  changes found, or some paths could not be checked
+  0  clean (or an update was applied, or there was nothing to update)
+  1  changes found, some paths could not be checked, or an update was cancelled
   2  error, or the baseline cannot be trusted
 """
 
@@ -14,7 +14,13 @@ from fim import __version__
 from fim.baseline import BaselineError, build_baseline
 from fim.compare import CompareError, compare, platform_is_case_insensitive
 from fim.keys import ENV_KEY_FILE, KeyFileError, create_key_file, load_key
-from fim.output import render_error_json, render_json, render_text, safe_text
+from fim.output import (
+    render_error_json,
+    render_json,
+    render_text,
+    render_update_preview,
+    safe_text,
+)
 from fim.scanner import ScanError, scan
 from fim.signing import (
     UNTRUSTED_MESSAGE,
@@ -22,13 +28,17 @@ from fim.signing import (
     load_baseline,
     save_baseline,
 )
+from fim.update import BackupError, backup_baseline
 
 EXIT_OK = 0
 EXIT_CHANGES = 1
 EXIT_ERROR = 2
 
-# How many "not covered" paths init lists before summarising the rest.
+# How many "not covered" paths are listed before the rest are summarised.
 MAX_LISTED = 20
+
+# Typing a whole word (not "y") forces the person to read the prompt.
+UPDATE_CONFIRM_WORD = "update"
 
 KEY_WARNING = """\
 WARNING - protect this key:
@@ -45,6 +55,15 @@ UNTRUSTED_NOTICE = (
     "be relied on. No file results are reported because they could not be trusted."
 )
 
+# Printed to stdout (not stderr) so it always appears in order, right above
+# the prompt, whatever the terminal does with the two streams.
+UPDATE_WARNING = """\
+WARNING - this REPLACES the baseline with the folder's current state.
+  * Accept only if you recognise and approve EVERY difference above. Whatever
+    you accept becomes the new normal and will not be reported again.
+  * The old baseline is copied beside it first, as a signed backup.
+  * This tool never deletes backups. Manage them yourself."""
+
 
 class _CliError(Exception):
     """Internal: stop the command and exit 2 with this (already safe) message."""
@@ -56,6 +75,11 @@ def _make_output_safe() -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
+
+
+def _stdin_is_interactive() -> bool:
+    # Its own function so tests can replace it. stdin can be None (pythonw).
+    return sys.stdin is not None and sys.stdin.isatty()
 
 
 def _is_inside(path, root) -> bool:
@@ -127,6 +151,19 @@ def _add_folder_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_case_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.set_defaults(case_mode=None)
+    case = parser.add_mutually_exclusive_group()
+    case.add_argument(
+        "--case-insensitive", dest="case_mode", action="store_const", const=True,
+        help="treat A.txt and a.txt as the same file (default on Windows)",
+    )
+    case.add_argument(
+        "--case-sensitive", dest="case_mode", action="store_const", const=False,
+        help="treat A.txt and a.txt as different files (default elsewhere)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     # allow_abbrev=False: otherwise "--key" would silently match "--key-file",
     # inviting people to type a key on the command line.
@@ -156,16 +193,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_folder_arguments(check)
     check.add_argument("--json", action="store_true", help="print the result as JSON")
-    check.set_defaults(case_mode=None)
-    case = check.add_mutually_exclusive_group()
-    case.add_argument(
-        "--case-insensitive", dest="case_mode", action="store_const", const=True,
-        help="treat A.txt and a.txt as the same file (default on Windows)",
+    _add_case_arguments(check)
+
+    update = commands.add_parser(
+        "update",
+        help="review the differences and, if you confirm, replace the baseline",
+        allow_abbrev=False,
     )
-    case.add_argument(
-        "--case-sensitive", dest="case_mode", action="store_const", const=False,
-        help="treat A.txt and a.txt as different files (default elsewhere)",
-    )
+    _add_folder_arguments(update)
+    _add_case_arguments(update)
     return parser
 
 
@@ -248,8 +284,110 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _print_update_refusal(not_checked) -> None:
+    rows = list(not_checked)
+    print(
+        f"error: {len(rows)} path(s) could not be checked, so the update was "
+        "refused. Accepting would silently drop them from the baseline.",
+        file=sys.stderr,
+    )
+    for change in rows[:MAX_LISTED]:
+        print(f"  ? {safe_text(change.path)} - {safe_text(change.detail)}", file=sys.stderr)
+    if len(rows) > MAX_LISTED:
+        print(f"  ...and {len(rows) - MAX_LISTED} more", file=sys.stderr)
+    print("Fix the problem (usually permissions) and run update again.", file=sys.stderr)
+
+
+def _confirmed() -> bool:
+    try:
+        answer = input(
+            f'Type "{UPDATE_CONFIRM_WORD}" to replace the baseline, '
+            "or press Enter to cancel: "
+        )
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return answer.strip() == UPDATE_CONFIRM_WORD
+
+
+def _cmd_update(args: argparse.Namespace) -> int:
+    # A person must be present. Checked first because it needs no data and
+    # discloses nothing. There is deliberately no --yes flag.
+    if not _stdin_is_interactive():
+        print(
+            "error: update needs an interactive terminal, because a person must "
+            "review the differences and confirm. It cannot run from a script or "
+            "scheduled task.",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+
+    try:
+        key, exclude = _load_key_and_guard_paths(args)
+        # Verify FIRST, exactly as check does.
+        body = load_baseline(args.baseline, key)
+        _warn_if_baseline_inside(args)
+        result = scan(args.root, exclude=exclude)
+        comparison = compare(body["files"], result, case_insensitive=_case_insensitive(args))
+    except UntrustedBaselineError:
+        return _fail(args, "untrusted", UNTRUSTED_MESSAGE)
+    except (_CliError, BaselineError, ScanError, CompareError) as exc:
+        return _fail(args, "error", str(exc))
+
+    if comparison.not_checked:
+        _print_update_refusal(comparison.not_checked)
+        return EXIT_ERROR
+
+    if not comparison.has_changes:
+        print(
+            f"No differences: the folder matches the baseline "
+            f"({comparison.unchanged} files). Nothing was changed."
+        )
+        return EXIT_OK
+
+    print(render_update_preview(comparison, args.root, body))
+    print()
+    print(UPDATE_WARNING)
+    if not _confirmed():
+        print("Cancelled. The baseline was not changed.")
+        return EXIT_CHANGES
+
+    try:
+        backup_path = backup_baseline(args.baseline, key, body["sequence"])
+    except BackupError as exc:
+        print(f"error: {exc}. The baseline was NOT changed.", file=sys.stderr)
+        return EXIT_ERROR
+
+    try:
+        # result is the scan the person reviewed, not a fresh one: what was
+        # approved is exactly what is recorded.
+        new_body = build_baseline(result.entries, sequence=body["sequence"] + 1)
+        save_baseline(args.baseline, key, new_body)
+        load_baseline(args.baseline, key)  # read it back: it must verify
+    except (BaselineError, OSError) as exc:
+        print(
+            f"error: the new baseline could not be written or verified "
+            f"({type(exc).__name__}). Your old baseline is backed up at "
+            f"{safe_text(backup_path)}. Check the baseline file before relying on it.",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+
+    print(
+        f"Baseline updated: sequence {body['sequence']} -> {new_body['sequence']}, "
+        f"{len(new_body['files'])} entries."
+    )
+    print(f"  Backup of the old baseline: {safe_text(backup_path)}")
+    return EXIT_OK
+
+
 def main(argv=None) -> int:
     _make_output_safe()
     args = build_parser().parse_args(argv)
-    handlers = {"keygen": _cmd_keygen, "init": _cmd_init, "check": _cmd_check}
+    handlers = {
+        "keygen": _cmd_keygen,
+        "init": _cmd_init,
+        "check": _cmd_check,
+        "update": _cmd_update,
+    }
     return handlers[args.command](args)
