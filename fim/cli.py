@@ -135,7 +135,7 @@ def _fail(args, status: str, message: str) -> int:
     elif status == "untrusted":
         print(UNTRUSTED_NOTICE, file=sys.stderr)
     else:
-        print(f"error: {message}", file=sys.stderr)
+        print(f"error: {safe_text(message)}", file=sys.stderr)
     return EXIT_ERROR
 
 
@@ -209,7 +209,7 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
     try:
         create_key_file(args.key_file)
     except KeyFileError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {safe_text(exc)}", file=sys.stderr)
         return EXIT_ERROR
     # Print the location only. The key itself is never printed anywhere.
     print(f"Key file created: {args.key_file}")
@@ -244,7 +244,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         body = build_baseline(result.entries, sequence=1)
         save_baseline(args.baseline, key, body)
     except (_CliError, BaselineError, ScanError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {safe_text(exc)}", file=sys.stderr)
         return EXIT_ERROR
     except OSError as exc:
         print(f"error: cannot write the baseline ({type(exc).__name__})", file=sys.stderr)
@@ -355,7 +355,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
     try:
         backup_path = backup_baseline(args.baseline, key, body["sequence"])
     except BackupError as exc:
-        print(f"error: {exc}. The baseline was NOT changed.", file=sys.stderr)
+        print(f"error: {safe_text(exc)}. The baseline was NOT changed.", file=sys.stderr)
         return EXIT_ERROR
 
     try:
