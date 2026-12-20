@@ -23,6 +23,8 @@ This tool **signs the baseline with a secret key** using HMAC-SHA256 (a keyed fi
 
 It never writes to, moves or deletes anything in the monitored folder.
 
+For a guided tour of the code and the reasoning behind each choice, see [docs/walkthrough.md](docs/walkthrough.md).
+
 ## Requirements
 
 - Python 3.12 or newer (`DirEntry.is_junction` needs 3.12).
@@ -104,6 +106,19 @@ DELETED (1) - in the baseline, now missing
 Result: CHANGES FOUND - 1 added, 1 modified, 1 deleted, 0 not checked, 0 unchanged.
 ```
 
+A path the tool could not examine, shown here with a named pipe (exit code 1). The result is INCOMPLETE, never CLEAN:
+
+```text
+File integrity check
+  Folder:   C:/Users/you/fim-demo/data
+  Baseline: created 2026-12-16T02:21:38Z, sequence 1; signature verified
+
+NOT CHECKED (1) - could not be examined, so nothing can be said about them
+  ? pipe - not a regular file
+
+Result: INCOMPLETE - 1 could not be checked; 3 unchanged.
+```
+
 Baseline edited, replaced or signed with the wrong key (exit code 2). Nothing else is printed: no file names, no counts, no hint about which check failed.
 
 ```text
@@ -149,7 +164,7 @@ Editing one number is the simplest forgery. `tests/test_attack.py` goes further 
 - **"Not checked" is never "unchanged".** Unreadable files and folders, and special files such as pipes, are listed as NOT CHECKED. The result is INCOMPLETE with exit code 1, never CLEAN.
 - **Atomic writes.** A baseline is written to a temporary file in the same folder, flushed, synced to disk and renamed into place, so a crash cannot leave a half-written baseline. Python documents atomic rename for POSIX only, so on Windows this is best effort.
 - **Terminal-safe output.** File names are attacker-influenced. Control characters, right-to-left overrides and look-alike spaces are escaped so a name cannot fake a "CLEAN" line. JSON output is plain ASCII.
-- **`update` is slow on purpose.** It needs a person at a terminal, has no `--yes` flag, requires typing the word `update`, and refuses to run if anything could not be checked. The backup is re-verified, and it records exactly the state you reviewed, not a fresh scan taken after you confirmed. Backups are never deleted.
+- **`update` is slow on purpose.** It needs a person at a terminal, has no `--yes` flag, requires typing the word `update`, and refuses to run if anything could not be checked. The backup is re-verified, and it records exactly the state you reviewed, not a fresh scan taken after you confirmed. The tool never deletes a verified backup.
 - **No dependencies, no network.**
 
 ## What this tool does NOT catch
@@ -173,7 +188,7 @@ Smaller limitations:
 - `FIM_KEY` can leak through process listings, crash dumps and logs. Prefer a key file.
 - A literal backslash in a file name is not escaped in text output.
 - `update` refuses when any path is unreadable, so one new unreadable file blocks updates until fixed.
-- Backups accumulate; the tool never deletes them.
+- Backups accumulate. The tool never deletes a verified backup, so manage them yourself. It only removes its own copy if that copy fails verification.
 
 ## Protecting the key
 
