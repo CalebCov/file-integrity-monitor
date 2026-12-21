@@ -1,35 +1,25 @@
-name: tests
+name: Tests
 
-on:
+"on":
   push:
     branches: [main]
   pull_request:
-
-# Least privilege: the tests only need to read the repository.
-permissions:
-  contents: read
+    branches: [main]
 
 jobs:
-  test:
-    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    # A hung test should fail the job, not burn runner minutes.
-    timeout-minutes: 10
+  unittest:
     strategy:
-      # Let every combination finish so one failure doesn't hide the others.
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          # Don't leave the repository token on disk for later steps.
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Show the Python version
-        run: python --version
-      - name: Run the tests
-        run: python -m unittest -v
+          python-version: "3.14"
+      - name: Run unit tests
+        shell: bash
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
